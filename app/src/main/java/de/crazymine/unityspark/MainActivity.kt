@@ -109,7 +109,6 @@ class MainActivity : AppCompatActivity() {
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -230,7 +229,6 @@ class MainActivity : AppCompatActivity() {
                 CookieManager.getInstance().flush()
                 if (!isPopup) {
                     progressBar.visibility = View.GONE
-                    view.evaluateJavascript(DesktopProfile.DIAGNOSTICS_JS, null)
                 }
             }
 
@@ -670,7 +668,15 @@ class MainActivity : AppCompatActivity() {
                 appendLine("WebGPU: ${if (webgpuApi) webgpuAdapter else "nicht aktiv"}")
                 if (!webgpuApi || !webgpuAdapter.startsWith("OK")) {
                     appendLine()
-                    append("⚠ Unity Spark braucht WebGPU. Falls der Editor blockiert: 'Android System WebView' im Play Store aktualisieren.")
+                    appendLine("⚠ Unity Spark braucht WebGPU. Falls der Editor blockiert: 'Android System WebView' im Play Store aktualisieren.")
+                }
+                val errs = j.optJSONArray("errors")
+                if (errs != null && errs.length() > 0) {
+                    appendLine()
+                    appendLine("Letzte Hinweise:")
+                    for (i in 0 until errs.length()) {
+                        appendLine("• ${errs.optString(i)}")
+                    }
                 }
             }.trim()
         } catch (_: Exception) {

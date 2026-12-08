@@ -158,6 +158,27 @@ object DesktopProfile {
                 }
               } catch (e) {}
 
+              try {
+                window.__sparkErrorLog = [];
+                var pushErr = function(msg) {
+                  try {
+                    window.__sparkErrorLog.push(String(msg || '').slice(0, 180));
+                    if (window.__sparkErrorLog.length > 6) window.__sparkErrorLog.shift();
+                  } catch (e) {}
+                };
+                window.addEventListener('studio:gpu-device-lost', function(ev) {
+                  var d = ev && ev.detail ? ev.detail : {};
+                  pushErr('gpu-lost: ' + (d.source || '?') + ' / ' + (d.reason || '?') + ' ' + (d.message || ''));
+                });
+                window.addEventListener('studio:webgpu-error', function(ev) {
+                  var d = ev && ev.detail ? ev.detail : {};
+                  pushErr('webgpu-err: ' + (d.message || ''));
+                });
+                window.addEventListener('error', function(ev) {
+                  if (ev && ev.message) pushErr('js: ' + ev.message);
+                });
+              } catch (e) {}
+
               var targetWidth = $viewportWidthPx;
               function applyDesktopViewport() {
                 try {
@@ -196,10 +217,14 @@ object DesktopProfile {
             webgl2: false,
             renderer: 'unbekannt',
             webgpuApi: false,
-            webgpuAdapter: 'nicht verfügbar'
+            webgpuAdapter: 'nicht verfügbar',
+            errors: Array.isArray(window.__sparkErrorLog) ? window.__sparkErrorLog.slice(-4) : []
           };
           try {
             var c = document.createElement('canvas');
+            c.width = 1;
+            c.height = 1;
+            c.dataset.gpuMonitorIgnore = '';
             var gl = c.getContext('webgl2');
             if (gl) {
               out.webgl2 = true;
