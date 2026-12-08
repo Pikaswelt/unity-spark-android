@@ -1,95 +1,104 @@
-# Unity Spark für Android Tablets
+# Unity Spark for Android & iOS/iPadOS
 
-Inoffizielle Android-Wrapper-App für den **Unity Spark** Web-Editor (`spark.unity.com/editor/`), entwickelt für Android-Tablets wie das **Xiaomi Pad 7**.
+Unofficial mobile & tablet wrapper app for the **Unity Spark** web editor (`spark.unity.com/editor/`), verified on **Xiaomi Pad 7** and available as an **Android APK** and **iOS/iPadOS IPA (beta)**.
 
-Unity Spark blockiert standardmäßig mobile und Tablet-Browser. Diese App startet den Editor direkt im Vollbild-Querformat mit Desktop-Profil, sauberem Login-Handling und Tablet-Skalierung.
+Unity Spark blocks mobile and tablet browsers by default. This app launches the editor directly in full-screen landscape mode with a desktop browser profile, seamless OAuth/Unity ID login, and built-in GPU/console diagnostics.
 
 ## Features
 
-- **Desktop-Modus ohne Mobile-Block**: Sendet Desktop-Chrome User-Agent (passend zur installierten Android-System-WebView-Version), `UserAgentMetadata` (`Windows`, `mobile=false`) sowie Document-Start-Patches (`navigator.platform`, `navigator.userAgentData`, `matchMedia`).
-- **Vollbild & Querformat**: Erzwingt Querformat (`sensorLandscape`), blendet Systemleisten aus (Immersive Mode) und hält das Display aktiv.
-- **Flexible Tablet-Skalierung**: Standardmäßig `Nativ` (1:1 Unity Canvas/DPR), jederzeit umschaltbar (`1280px`, `1440px`, `1680px`, `Nativ`).
-- **Unity-ID & OAuth-Login**: Volle Cookie-Persistenz und integriertes Popup-Fenster für Logins.
-- **Datei-Upload & Exporte**: Unterstützt Datei-Auswahl sowie direkte Downloads (`http/https`, `blob:`, `data:`) in `Downloads/UnitySpark/`.
-- **Kontrollmenü (`⚙`)**: Verschiebbarer Button am oberen Rand mit Live-WebGPU/WebGL2-Diagnose, Unity-Fehlerkonsole (inkl. Kopier-Button), `WASM32`/`WASM64`-Engine-Umschalter und Cache-Verwaltung.
+- **Desktop Mode (No Mobile Block):**
+  - **Android:** Desktop Chrome User-Agent matching the installed Android System WebView version, `UserAgentMetadata` (`Windows`, `mobile=false`), and document-start patches (`navigator.platform`, `navigator.userAgentData`, `matchMedia`).
+  - **iOS/iPadOS:** Authentic macOS Safari 26 desktop User-Agent, `WKWebView` desktop content mode, and document-start `navigator.maxTouchPoints` / `platform` / `matchMedia` patches while keeping native touch input intact.
+- **Immersive Full-Screen Landscape:** Forces landscape orientation, hides system bars, and keeps the screen awake while editing.
+- **Flexible Viewport Scaling:** Defaults to `Native` (1:1 Unity canvas / DPR scaling) with instant switching between `Native`, `1280px`, `1440px`, and `1680px`.
+- **Unity ID & OAuth Login:** Persistent cookies plus integrated modal popup window for sign-in flows.
+- **File Uploads & Exports:** Native file picker plus download support (`http/https`, `blob:`, `data:` saved to `Downloads/UnitySpark/` on Android or via the Files / Share sheet on iOS/iPadOS).
+- **Control Menu (`⚙`):** Draggable top pill with live WebGPU/WebGL2 status, **Unity console error log viewer** (with one-tap copy), `WASM32`/`WASM64` engine switcher, and cache management.
 
 ---
 
 ## Download & Installation
 
 ### Android (APK)
-1. Neueste `UnitySpark-*.apk` unter **[Releases](https://github.com/Pikaswelt/unity-spark-android/releases)** herunterladen.
-2. APK auf dem Gerät installieren („Aus dieser Quelle installieren“ einmalig erlauben).
-3. **Android System WebView** im Google Play Store auf die neueste Version aktualisieren (wichtig für WebGPU).
+1. Download the latest `UnitySpark-*.apk` from **[Releases](https://github.com/Pikaswelt/unity-spark-android/releases)**.
+2. Install the APK on your device (allow *"Install unknown apps"* when prompted).
+3. Update **Android System WebView** in the Google Play Store to the latest version (required for WebGPU).
 
-### iPadOS / iOS (IPA – Beta, ab iPadOS/iOS 26)
-1. Neueste `UnitySpark-iOS-*-unsigned.ipa` unter **[Releases](https://github.com/Pikaswelt/unity-spark-android/releases)** herunterladen.
-2. Über **AltStore**, **SideStore**, **Sideloadly**, **LiveContainer** oder **Xcode** auf dem iPad/iPhone signieren & installieren *(unsignierte IPA — Apple verlangt Signatur mit eigener Apple-ID)*.
-3. Voraussetzung: **iPadOS 26 / iOS 26+** (bringt natives **Metal-WebGPU** in `WKWebView`).
+### iPadOS / iOS (IPA — Beta, requires iPadOS/iOS 26+)
+1. Download the latest `UnitySpark-iOS-*-unsigned.ipa` from **[Releases](https://github.com/Pikaswelt/unity-spark-android/releases)**.
+2. Sign and install it using **AltStore**, **SideStore**, **Sideloadly**, **LiveContainer**, or **Xcode** *(unsigned IPA — Apple requires signing with your own Apple ID)*.
+3. Requires **iPadOS 26 / iOS 26+** for native **Metal WebGPU** in `WKWebView`.
 
 ---
 
-## Unterstützte Geräte
+## Supported Devices
 
-### Verifiziert (getestet)
+### Verified (Tested on Hardware)
 
-| Gerät | System / Chip | Status |
+| Device | OS / Chipset | Status |
 | --- | --- | --- |
-| **Xiaomi Pad 7** | Android 15 (HyperOS 2), Snapdragon 7+ Gen 3 (Adreno 732), 3200×2136 (3:2) | ✅ Getestet & läuft |
+| **Xiaomi Pad 7** | Android 15 (HyperOS 2), Snapdragon 7+ Gen 3 (Adreno 732), 3200×2136 (3:2) | ✅ Verified & working |
 
-### Kompatible Geräte (gleiche Hardware-/WebGPU-Basis)
+### Compatible Devices (Same WebGPU / Engine Requirements)
 
-| Kategorie | Beispiele | Hinweis |
+| Category | Examples | Notes |
 | --- | --- | --- |
-| **Android-Tablets (Snapdragon / Mali)** | Xiaomi Pad 6 / 6S Pro / 7 Pro, Samsung Galaxy Tab S8 / S9 / S10 Serie, OnePlus Pad / Pad 2, Lenovo Legion Tab / Tab P12, Google Pixel Tablet | APK (`v1.0.2+`), Standard `Nativ` |
-| **Android-Foldables** | Samsung Galaxy Z Fold 4 / 5 / 6, OnePlus Open, Google Pixel Fold / 9 Pro Fold, Xiaomi Mix Fold | Aufgeklappt im Querformat optimal nutzbar |
-| **Android-Smartphones** | Moderne Android-12+-Smartphones mit Snapdragon (Adreno) oder neuerer Mali-GPU | Läuft im Querformat; im `⚙`-Menü Skalierung anpassbar |
-| **Chromebooks (Android-Apps)** | Chromebooks mit Android 12+ Subsystem & WebGPU-Support | Alternativ direkt im Desktop-Chrome nutzbar |
-| **iPadOS 26+ (iPad Air / Pro / Mini)** | iPads mit Apple Silicon (M1–M4) / A16+ unter iPadOS 26+ | 🧪 **Neu (Beta-IPA):** Native Swift-`WKWebView`-App mit Safari-26-Desktop-UA, `maxTouchPoints`-Patch & Metal-WebGPU (noch nicht auf echtem iPad getestet) |
-| **iOS 26+ (iPhone)** | Moderne iPhones mit iOS 26+ | 🧪 **Neu (Beta-IPA):** Gleiche `WKWebView` + Metal-WebGPU-Basis im Querformat (noch nicht auf echtem iPhone getestet) |
+| **Android Tablets (Snapdragon / Mali)** | Xiaomi Pad 6 / 6S Pro / 7 Pro, Samsung Galaxy Tab S8 / S9 / S10 series, OnePlus Pad / Pad 2, Lenovo Legion Tab / Tab P12, Google Pixel Tablet | APK (`v1.0.2+`), defaults to `Native` scaling |
+| **Android Foldables** | Samsung Galaxy Z Fold 4 / 5 / 6, OnePlus Open, Google Pixel Fold / 9 Pro Fold, Xiaomi Mix Fold | Works best unfolded in landscape |
+| **Android Smartphones** | Modern Android 12+ phones with Snapdragon (Adreno) or newer Mali GPUs | Landscape mode; adjust scaling via `⚙` |
+| **Chromebooks (Android Subsystem)** | Chromebooks with Android 12+ container & WebGPU support | Alternatively use desktop Chrome directly |
+| **iPadOS 26+ (iPad Air / Pro / Mini)** | Apple Silicon (M1–M4) / A16+ iPads on iPadOS 26+ | 🧪 **Beta IPA:** Native Swift `WKWebView` app with Safari 26 desktop UA & Metal WebGPU (not yet hardware-tested) |
+| **iOS 26+ (iPhone)** | Modern iPhones on iOS 26+ | 🧪 **Beta IPA:** Same `WKWebView` + Metal WebGPU stack in landscape (not yet hardware-tested) |
 
-### Mindestanforderungen
+### Minimum Requirements
 
-- **Android**: Android 12+ *(APK installiert ab Android 8 / API 26, aber WebGPU im Android System WebView braucht Android 12+)*, aktuelles **Android System WebView** (Play Store), WebGPU-fähige GPU (Qualcomm Adreno, neuere ARM Mali, Imagination), mind. **6–8 GB RAM** empfohlen *(bei weniger RAM im `⚙`-Menü auf **WASM32** wechseln)*.
-- **iPadOS / iOS**: **iPadOS 26 / iOS 26+** (natives Metal-WebGPU in `WKWebView`), Sideloading-Tool (AltStore / SideStore / Sideloadly / Xcode).
+- **Android:** Android 12+ recommended *(APK installs on Android 8+ / API 26, but WebGPU in Android System WebView requires Android 12+)*, up-to-date **Android System WebView** (Play Store), WebGPU-capable GPU (Qualcomm Adreno, newer ARM Mali, or Imagination), **6–8 GB+ RAM** recommended *(switch to **WASM32** in `⚙` on lower-RAM devices)*.
+- **iPadOS / iOS:** **iPadOS 26 / iOS 26+** (native Metal WebGPU in `WKWebView`) plus a sideloading tool (AltStore / SideStore / Sideloadly / Xcode).
 
 ---
 
-## Geplante Verbesserungen & Geräte
+## Planned Devices & Features
 
-| Plattform / Feature | Status | Details |
+| Platform / Feature | Status | Details |
 | --- | --- | --- |
-| **iPadOS 26+ & iOS 26+ Hardware-Verifizierung** | 🗓️ Geplant | Test auf echtem iPad/iPhone, Feinschliff für Touch-Events & Apple Pencil / Magic Keyboard. |
-| **Touch-Gamepad-Overlay (`WASD` + `Space`/Drift)** | 🗓️ Geplant | Einblendbare Bildschirm-Tasten für Spiele im Play-Mode ohne angeschlossene Tastatur (Android & iOS). |
-| **Android-Smartphones (Touch-Rechtsklick & Hochformat)** | 🗓️ Geplant | Optionaler Touch-Rechtsklick-Modus und kompaktere Bedienung auf kleinen Displays. |
-| **Samsung DeX & Android Desktop-Modus / Externe Monitore** | 🗓️ Geplant | Freie Fenstergröße, verbesserte Maus-/Pointer-Lock- und Tastatur-Shortcut-Unterstützung. |
-| **Android-Tablets mit 4 GB RAM** | 🗓️ Geplant | Automatischer Start im speicherschonenden `WASM32`-Modus. |
+| **iPadOS 26+ & iOS 26+ Hardware Verification** | 🗓️ Planned | Real-device testing on iPad/iPhone, touch & Apple Pencil / Magic Keyboard tuning. |
+| **On-Screen Touch Gamepad (`WASD` + `Space`/Drift)** | 🗓️ Planned | Toggleable virtual controls for playing Spark games without a physical keyboard (Android & iOS). |
+| **Android Phone Mode (Touch Right-Click & Portrait)** | 🗓️ Planned | Optional touch right-click helper and compact UI ergonomics for small screens. |
+| **Samsung DeX / Android Desktop Mode & External Displays** | 🗓️ Planned | Freeform window resizing, enhanced mouse pointer-lock and keyboard shortcut support. |
+| **4 GB RAM Android Tablets** | 🗓️ Planned | Automatic startup in memory-saving `WASM32` mode. |
 
 ---
 
-## Tipps bei Problemen
+## Troubleshooting
 
-- **Editor lädt nicht / WebGPU-Fehler**: Oben auf `⚙` tippen und den Live-Status prüfen. Im Play Store **Android System WebView** aktualisieren und App neu starten.
-- **Absturz beim Laden der Engine**: Im `⚙`-Menü unter **Engine-Modus** auf **WASM32 (RAM-sparend)** wechseln.
-- **UI zu klein oder zu groß**: Im `⚙`-Menü unter **Desktop-Skalierung** zwischen `1280px`, `1440px`, `1680px` und `Nativ` wechseln.
+- **Editor fails to boot / WebGPU error:** Tap `⚙` at the top to check live GPU status. Update **Android System WebView** via the Play Store and relaunch.
+- **Game physics/scripts broken or crash on load:** Open `⚙` → **Engine-Modus → WASM32**, or tap **Unity-Fehlerlog** to inspect and copy console errors.
+- **UI too small or too large:** Open `⚙` → **Desktop-Skalierung** and pick `Native`, `1280px`, `1440px`, or `1680px`.
 
 ---
 
-## Selbst bauen
+## Building from Source
 
+### Android
 ```bash
-export SPARK_KEYSTORE_FILE=/pfad/zum/keystore.jks
+export SPARK_KEYSTORE_FILE=/path/to/keystore.jks
 export SPARK_KEYSTORE_PASS="..."
 export SPARK_KEY_ALIAS="unityspark"
 export SPARK_KEY_PASS="..."
 
-./gradlew assembleRelease
-# oder mit lokalem Gradle:
 gradle assembleRelease
 ```
 
+### iOS / iPadOS (macOS + Xcode 16+)
+```bash
+brew install xcodegen
+cd ios && xcodegen generate
+xcodebuild -project UnitySpark.xcodeproj -scheme UnitySpark -configuration Release -sdk iphoneos -arch arm64 CODE_SIGNING_ALLOWED=NO build
+```
+An automated macOS workflow (`.github/workflows/build-ios.yml`) also builds and packages unsigned `.ipa` releases via GitHub Actions.
+
 ---
 
-## Hinweis
+## Disclaimer
 
-Dies ist ein inoffizielles Community-Projekt und steht in keiner Verbindung zu Unity Technologies. **Unity** und **Unity Spark** sind Marken von Unity Technologies.
+This is an unofficial community project and is not affiliated with or endorsed by Unity Technologies. **Unity** and **Unity Spark** are trademarks of Unity Technologies.
