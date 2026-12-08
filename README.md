@@ -17,9 +17,15 @@ Unity Spark blockiert standardmäßig mobile und Tablet-Browser. Diese App start
 
 ## Download & Installation
 
+### Android (APK)
 1. Neueste `UnitySpark-*.apk` unter **[Releases](https://github.com/Pikaswelt/unity-spark-android/releases)** herunterladen.
 2. APK auf dem Gerät installieren („Aus dieser Quelle installieren“ einmalig erlauben).
 3. **Android System WebView** im Google Play Store auf die neueste Version aktualisieren (wichtig für WebGPU).
+
+### iPadOS / iOS (IPA – Beta, ab iPadOS/iOS 26)
+1. Neueste `UnitySpark-iOS-*-unsigned.ipa` unter **[Releases](https://github.com/Pikaswelt/unity-spark-android/releases)** herunterladen.
+2. Über **AltStore**, **SideStore**, **Sideloadly**, **LiveContainer** oder **Xcode** auf dem iPad/iPhone signieren & installieren *(unsignierte IPA — Apple verlangt Signatur mit eigener Apple-ID)*.
+3. Voraussetzung: **iPadOS 26 / iOS 26+** (bringt natives **Metal-WebGPU** in `WKWebView`).
 
 ---
 
@@ -33,31 +39,29 @@ Unity Spark blockiert standardmäßig mobile und Tablet-Browser. Diese App start
 
 ### Kompatible Geräte (gleiche Hardware-/WebGPU-Basis)
 
-Die APK ist nicht an ein einzelnes Modell gebunden und läuft auf weiteren Android-Geräten, sofern die Mindestanforderungen erfüllt sind:
-
 | Kategorie | Beispiele | Hinweis |
 | --- | --- | --- |
-| **Android-Tablets (Snapdragon / Mali)** | Xiaomi Pad 6 / 6S Pro / 7 Pro, Samsung Galaxy Tab S8 / S9 / S10 Serie, OnePlus Pad / Pad 2, Lenovo Legion Tab / Tab P12, Google Pixel Tablet | Beste Darstellung bei `1440px` oder `1680px` |
+| **Android-Tablets (Snapdragon / Mali)** | Xiaomi Pad 6 / 6S Pro / 7 Pro, Samsung Galaxy Tab S8 / S9 / S10 Serie, OnePlus Pad / Pad 2, Lenovo Legion Tab / Tab P12, Google Pixel Tablet | APK (`v1.0.2+`), Standard `Nativ` |
 | **Android-Foldables** | Samsung Galaxy Z Fold 4 / 5 / 6, OnePlus Open, Google Pixel Fold / 9 Pro Fold, Xiaomi Mix Fold | Aufgeklappt im Querformat optimal nutzbar |
-| **Android-Smartphones** | Moderne Android-12+-Smartphones mit Snapdragon (Adreno) oder neuerer Mali-GPU | Läuft im Querformat; im `⚙`-Menü auf `1280px` oder `Nativ` stellen |
+| **Android-Smartphones** | Moderne Android-12+-Smartphones mit Snapdragon (Adreno) oder neuerer Mali-GPU | Läuft im Querformat; im `⚙`-Menü Skalierung anpassbar |
 | **Chromebooks (Android-Apps)** | Chromebooks mit Android 12+ Subsystem & WebGPU-Support | Alternativ direkt im Desktop-Chrome nutzbar |
+| **iPadOS 26+ (iPad Air / Pro / Mini)** | iPads mit Apple Silicon (M1–M4) / A16+ unter iPadOS 26+ | 🧪 **Neu (Beta-IPA):** Native Swift-`WKWebView`-App mit Safari-26-Desktop-UA, `maxTouchPoints`-Patch & Metal-WebGPU (noch nicht auf echtem iPad getestet) |
+| **iOS 26+ (iPhone)** | Moderne iPhones mit iOS 26+ | 🧪 **Neu (Beta-IPA):** Gleiche `WKWebView` + Metal-WebGPU-Basis im Querformat (noch nicht auf echtem iPhone getestet) |
 
-### Mindestanforderungen (Android)
+### Mindestanforderungen
 
-- **Android-Version**: Android 12 oder neuer empfohlen *(APK installiert ab Android 8 / API 26, aber WebGPU im Android System WebView benötigt Android 12+)*
-- **Browser-Engine**: Aktuelles **Android System WebView** (Play Store)
-- **GPU**: WebGPU-fähige GPU (Qualcomm Adreno, neuere ARM Mali oder Imagination)
-- **Arbeitsspeicher**: Mindestens **6–8 GB RAM** empfohlen *(Unity Spark lädt eine ~335 MB große WASM-Engine; bei knapperem RAM im `⚙`-Menü auf **WASM32** umschalten)*
+- **Android**: Android 12+ *(APK installiert ab Android 8 / API 26, aber WebGPU im Android System WebView braucht Android 12+)*, aktuelles **Android System WebView** (Play Store), WebGPU-fähige GPU (Qualcomm Adreno, neuere ARM Mali, Imagination), mind. **6–8 GB RAM** empfohlen *(bei weniger RAM im `⚙`-Menü auf **WASM32** wechseln)*.
+- **iPadOS / iOS**: **iPadOS 26 / iOS 26+** (natives Metal-WebGPU in `WKWebView`), Sideloading-Tool (AltStore / SideStore / Sideloadly / Xcode).
 
 ---
 
-## Geplante Geräte & Plattformen
+## Geplante Verbesserungen & Geräte
 
-| Plattform / Gerät | Status | Details |
+| Plattform / Feature | Status | Details |
 | --- | --- | --- |
-| **iPadOS 26+ (iPad Air / Pro / Mini)** | 🗓️ Geplant | Technisch möglich seit Apple mit **iPadOS 26 / Safari 26** nativ **WebGPU über Metal** auch in `WKWebView` freigeschaltet hat. Geplant als eigene Swift-`WKWebView`-App mit Desktop-User-Agent & Document-Start-Script (Verteilung via TestFlight / Sideloading / AltStore). |
-| **iOS 26+ (iPhone)** | 🗓️ Geplant | Gleiche `WKWebView` + Metal-WebGPU-Basis wie iPadOS 26+, zusätzlich angepasste Touch-Steuerung für kleinere Bildschirme. |
-| **Android-Smartphones (Touch- & Hochformat-Optimierung)** | 🗓️ Geplant | Optionaler Touch-Rechtsklick-Modus, kompaktere Skalierung und verbessertes Zoom-/Pan-Handling auf kleinen Displays. |
+| **iPadOS 26+ & iOS 26+ Hardware-Verifizierung** | 🗓️ Geplant | Test auf echtem iPad/iPhone, Feinschliff für Touch-Events & Apple Pencil / Magic Keyboard. |
+| **Touch-Gamepad-Overlay (`WASD` + `Space`/Drift)** | 🗓️ Geplant | Einblendbare Bildschirm-Tasten für Spiele im Play-Mode ohne angeschlossene Tastatur (Android & iOS). |
+| **Android-Smartphones (Touch-Rechtsklick & Hochformat)** | 🗓️ Geplant | Optionaler Touch-Rechtsklick-Modus und kompaktere Bedienung auf kleinen Displays. |
 | **Samsung DeX & Android Desktop-Modus / Externe Monitore** | 🗓️ Geplant | Freie Fenstergröße, verbesserte Maus-/Pointer-Lock- und Tastatur-Shortcut-Unterstützung. |
 | **Android-Tablets mit 4 GB RAM** | 🗓️ Geplant | Automatischer Start im speicherschonenden `WASM32`-Modus. |
 

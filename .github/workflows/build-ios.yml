@@ -1,0 +1,82 @@
+name: Build iOS/iPadOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing release tag to attach IPA to (e.g. v1.0.2)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ios.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build arm64 iOS app (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project UnitySpark.xcodeproj \
+            -scheme UnitySpark \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA & verify binary
+        working-directory: ios
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/UnitySpark.app"
+          test -d "$APP_PATH"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          file "$APP_PATH/UnitySpark"
+          lipo -info "$APP_PATH/UnitySpark"
+
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          IPA_NAME="UnitySpark-iOS-${VERSION}-unsigned.ipa"
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+          zip -qr "$IPA_NAME" Payload
+          ls -lh "$IPA_NAME"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UnitySpark-iOS-IPA
+          path: ios/${{ env.IPA_NAME }}
+
+      - name: Attach IPA to GitHub Release
+        if: ${{ inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          gh release upload "$TAG" "ios/${{ env.IPA_NAME }}" --clobber
