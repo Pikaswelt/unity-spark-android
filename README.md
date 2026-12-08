@@ -8,10 +8,10 @@ Unity Spark blockiert standardmäßig mobile und Tablet-Browser. Diese App start
 
 - **Desktop-Modus ohne Mobile-Block**: Sendet Desktop-Chrome User-Agent (passend zur installierten Android-System-WebView-Version), `UserAgentMetadata` (`Windows`, `mobile=false`) sowie Document-Start-Patches (`navigator.platform`, `navigator.userAgentData`, `matchMedia`).
 - **Vollbild & Querformat**: Erzwingt Querformat (`sensorLandscape`), blendet Systemleisten aus (Immersive Mode) und hält das Display aktiv.
-- **Optimierte Tablet-Skalierung**: Standardmäßig `1440px` Desktop-Viewport (ideal für 3:2 Displays wie Xiaomi Pad 7), jederzeit umschaltbar (`1280px`, `1440px`, `1680px`, `Nativ`).
+- **Flexible Tablet-Skalierung**: Standardmäßig `Nativ` (1:1 Unity Canvas/DPR), jederzeit umschaltbar (`1280px`, `1440px`, `1680px`, `Nativ`).
 - **Unity-ID & OAuth-Login**: Volle Cookie-Persistenz und integriertes Popup-Fenster für Logins.
 - **Datei-Upload & Exporte**: Unterstützt Datei-Auswahl sowie direkte Downloads (`http/https`, `blob:`, `data:`) in `Downloads/UnitySpark/`.
-- **Kontrollmenü (`⚙`)**: Verschiebbarer Button am oberen Rand mit Live-WebGPU/WebGL2-Diagnose, `WASM32`/`WASM64`-Engine-Umschalter und Cache-Verwaltung.
+- **Kontrollmenü (`⚙`)**: Verschiebbarer Button am oberen Rand mit Live-WebGPU/WebGL2-Diagnose, Unity-Fehlerkonsole (inkl. Kopier-Button), `WASM32`/`WASM64`-Engine-Umschalter und Cache-Verwaltung.
 
 ---
 

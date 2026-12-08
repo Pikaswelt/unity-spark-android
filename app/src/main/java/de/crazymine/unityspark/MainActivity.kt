@@ -3,10 +3,13 @@ package de.crazymine.unityspark
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -22,6 +25,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -69,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPressMs: Long = 0L
     private var latestDiagnosticsJson: String? = null
     private var activeDiagnosticsView: TextView? = null
+    private val nativeConsoleLog = ArrayDeque<String>()
 
     private val prefs by lazy { getSharedPreferences("unity_spark_prefs", Context.MODE_PRIVATE) }
 
@@ -298,6 +303,25 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     request.deny()
                 }
+            }
+
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                val level = consoleMessage.messageLevel()
+                val text = consoleMessage.message().orEmpty().replace(Regex("""\s+"""), " ").trim()
+                if (text.isNotEmpty() && (level == ConsoleMessage.MessageLevel.ERROR ||
+                        (level == ConsoleMessage.MessageLevel.WARNING &&
+                            Regex("unity|wasm|webgpu|webgl|phys|shader|exception|abort|memory|context|error|fail", RegexOption.IGNORE_CASE).containsMatchIn(text)))
+                ) {
+                    val tag = if (level == ConsoleMessage.MessageLevel.ERROR) "CON-ERR" else "CON-WARN"
+                    val entry = "$tag: ${text.take(240)}"
+                    synchronized(nativeConsoleLog) {
+                        if (nativeConsoleLog.lastOrNull() != entry) {
+                            nativeConsoleLog.addLast(entry)
+                            if (nativeConsoleLog.size > 30) nativeConsoleLog.removeFirst()
+                        }
+                    }
+                }
+                return super.onConsoleMessage(consoleMessage)
             }
         }
 
@@ -529,40 +553,43 @@ class MainActivity : AppCompatActivity() {
 
         val vpLabel = when (currentViewport) {
             1280 -> "1280px (Groß)"
-            1440 -> "1440px (Pad 7 Standard)"
+            1440 -> "1440px (Pad 7 Kompakt)"
             1680 -> "1680px (Viel Platz)"
-            else -> "Nativ (Auto)"
+            else -> "Nativ (Standard)"
         }
         val wasmLabel = when (currentWasm) {
             "32" -> "WASM32 (RAM-sparend)"
             "64" -> "WASM64"
             else -> "Auto"
         }
+        val logCount = collectCombinedLogs(latestDiagnosticsJson).size
 
         val actions = arrayOf(
+            "Unity-Fehlerlog anzeigen & kopieren ($logCount)",
+            "Engine-Modus: $wasmLabel",
+            "Desktop-Skalierung: $vpLabel",
             "Neu laden",
             "Editor-Startseite (spark.unity.com/editor/)",
-            "Desktop-Skalierung: $vpLabel",
-            "Engine-Modus: $wasmLabel",
             "HTTP-Cache leeren (Login bleibt)",
             "Alle App-Daten & Login zurücksetzen"
         )
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Unity Spark – Pad 7")
+            .setTitle("Unity Spark – v${BuildConfig.VERSION_NAME}")
             .setView(scroll)
             .setItems(actions) { _, which ->
                 when (which) {
-                    0 -> webView.reload()
-                    1 -> webView.loadUrl(buildStartUrl())
+                    0 -> showConsoleLogDialog()
+                    1 -> showWasmPicker()
                     2 -> showViewportPicker()
-                    3 -> showWasmPicker()
-                    4 -> {
+                    3 -> webView.reload()
+                    4 -> webView.loadUrl(buildStartUrl())
+                    5 -> {
                         webView.clearCache(true)
                         Toast.makeText(this, "Cache geleert, lade neu…", Toast.LENGTH_SHORT).show()
                         webView.reload()
                     }
-                    5 -> confirmFullReset()
+                    6 -> confirmFullReset()
                 }
             }
             .setNegativeButton("Schließen", null)
@@ -577,12 +604,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showViewportPicker() {
         val labels = arrayOf(
+            "Nativ (Standard – exakte Unity-Skalierung)",
             "1280px (Größere UI)",
-            "1440px (Pad 7 Standard, 3:2)",
-            "1680px (Mehr Platz)",
-            "Nativ (Tablet-Standard)"
+            "1440px (Pad 7 3:2 Kompakt)",
+            "1680px (Mehr Platz)"
         )
-        val values = intArrayOf(1280, 1440, 1680, 0)
+        val values = intArrayOf(0, 1280, 1440, 1680)
         val selected = values.indexOf(getViewportWidthPref()).coerceAtLeast(0)
 
         AlertDialog.Builder(this)
@@ -596,6 +623,69 @@ class MainActivity : AppCompatActivity() {
                 webView.reload()
             }
             .setNegativeButton("Abbrechen", null)
+            .setOnDismissListener { applyImmersiveFullscreen() }
+            .show()
+    }
+
+    private fun collectCombinedLogs(rawJson: String?): List<String> {
+        val merged = LinkedHashSet<String>()
+        if (!rawJson.isNullOrBlank()) {
+            try {
+                val errs = JSONObject(rawJson).optJSONArray("errors")
+                if (errs != null) {
+                    for (i in 0 until errs.length()) {
+                        val s = errs.optString(i).trim()
+                        if (s.isNotEmpty()) merged.add(s)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        synchronized(nativeConsoleLog) {
+            merged.addAll(nativeConsoleLog)
+        }
+        return merged.toList()
+    }
+
+    private fun showConsoleLogDialog() {
+        val statusHeader = formatDiagnosticsText(latestDiagnosticsJson, includeErrors = false)
+        val logs = collectCombinedLogs(latestDiagnosticsJson)
+        val fullReport = buildString {
+            appendLine("=== Unity Spark v${BuildConfig.VERSION_NAME} Diagnose ===")
+            appendLine(statusHeader)
+            appendLine()
+            if (logs.isEmpty()) {
+                appendLine("(Keine Fehler/Warnungen protokolliert)")
+            } else {
+                appendLine("=== Unity / Browser Konsole (${logs.size}) ===")
+                logs.forEach { appendLine("• $it") }
+            }
+        }.trim()
+
+        val logView = TextView(this).apply {
+            text = fullReport
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E6EDF7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val scroll = ScrollView(this).apply { addView(logView) }
+
+        AlertDialog.Builder(this)
+            .setTitle("Unity-Fehlerlog")
+            .setView(scroll)
+            .setPositiveButton("Kopieren") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Unity Spark Log", fullReport))
+                Toast.makeText(this, "Log kopiert!", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Leeren") { _, _ ->
+                synchronized(nativeConsoleLog) { nativeConsoleLog.clear() }
+                webView.evaluateJavascript("if(window.__sparkErrorLog) window.__sparkErrorLog.length=0;", null)
+                Toast.makeText(this, "Log geleert", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Schließen", null)
             .setOnDismissListener { applyImmersiveFullscreen() }
             .show()
     }
@@ -645,7 +735,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun formatDiagnosticsText(rawJson: String?): String {
+    private fun formatDiagnosticsText(rawJson: String?, includeErrors: Boolean = true): String {
         if (rawJson.isNullOrBlank()) {
             return "WebView Chrome: ${chromeVersion.full}\nPrüfe Desktop-/GPU-Status…"
         }
@@ -670,12 +760,14 @@ class MainActivity : AppCompatActivity() {
                     appendLine()
                     appendLine("⚠ Unity Spark braucht WebGPU. Falls der Editor blockiert: 'Android System WebView' im Play Store aktualisieren.")
                 }
-                val errs = j.optJSONArray("errors")
-                if (errs != null && errs.length() > 0) {
-                    appendLine()
-                    appendLine("Letzte Hinweise:")
-                    for (i in 0 until errs.length()) {
-                        appendLine("• ${errs.optString(i)}")
+                if (includeErrors) {
+                    val logs = collectCombinedLogs(rawJson).takeLast(4)
+                    if (logs.isNotEmpty()) {
+                        appendLine()
+                        appendLine("Letzte Hinweise:")
+                        for (entry in logs) {
+                            appendLine("• ${entry.take(120)}")
+                        }
                     }
                 }
             }.trim()

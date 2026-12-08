@@ -10,7 +10,7 @@ import androidx.webkit.WebViewFeature
 
 object DesktopProfile {
     const val SPARK_EDITOR_URL = "https://spark.unity.com/editor/"
-    const val DEFAULT_VIEWPORT_WIDTH = 1440
+    const val DEFAULT_VIEWPORT_WIDTH = 0
 
     val ALLOWED_ORIGINS: Set<String> = setOf(
         "https://spark.unity.com",
@@ -162,20 +162,51 @@ object DesktopProfile {
                 window.__sparkErrorLog = [];
                 var pushErr = function(msg) {
                   try {
-                    window.__sparkErrorLog.push(String(msg || '').slice(0, 180));
-                    if (window.__sparkErrorLog.length > 6) window.__sparkErrorLog.shift();
+                    var s = String(msg || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+                    if (!s) return;
+                    if (window.__sparkErrorLog[window.__sparkErrorLog.length - 1] === s) return;
+                    window.__sparkErrorLog.push(s);
+                    if (window.__sparkErrorLog.length > 25) window.__sparkErrorLog.shift();
                   } catch (e) {}
+                };
+                var fmtArgs = function(args) {
+                  var parts = [];
+                  for (var i = 0; i < args.length; i++) {
+                    var a = args[i];
+                    if (a instanceof Error) parts.push(a.name + ': ' + a.message);
+                    else if (typeof a === 'object' && a !== null) {
+                      try { parts.push(JSON.stringify(a)); } catch (_) { parts.push(String(a)); }
+                    } else parts.push(String(a));
+                  }
+                  return parts.join(' ');
+                };
+                var origErr = console.error;
+                console.error = function() {
+                  pushErr('ERR: ' + fmtArgs(arguments));
+                  return origErr.apply(console, arguments);
+                };
+                var origWarn = console.warn;
+                console.warn = function() {
+                  var msg = fmtArgs(arguments);
+                  if (/unity|wasm|webgpu|webgl|phys|shader|exception|abort|memory|context|error|fail/i.test(msg)) {
+                    pushErr('WARN: ' + msg);
+                  }
+                  return origWarn.apply(console, arguments);
                 };
                 window.addEventListener('studio:gpu-device-lost', function(ev) {
                   var d = ev && ev.detail ? ev.detail : {};
-                  pushErr('gpu-lost: ' + (d.source || '?') + ' / ' + (d.reason || '?') + ' ' + (d.message || ''));
+                  pushErr('GPU-LOST: ' + (d.source || '?') + ' / ' + (d.reason || '?') + ' ' + (d.message || ''));
                 });
                 window.addEventListener('studio:webgpu-error', function(ev) {
                   var d = ev && ev.detail ? ev.detail : {};
-                  pushErr('webgpu-err: ' + (d.message || ''));
+                  pushErr('WEBGPU: ' + (d.message || ''));
                 });
                 window.addEventListener('error', function(ev) {
-                  if (ev && ev.message) pushErr('js: ' + ev.message);
+                  if (ev && ev.message) pushErr('JS: ' + ev.message);
+                });
+                window.addEventListener('unhandledrejection', function(ev) {
+                  var r = ev ? ev.reason : '';
+                  pushErr('PROMISE: ' + (r && r.message ? r.message : r));
                 });
               } catch (e) {}
 
@@ -218,7 +249,7 @@ object DesktopProfile {
             renderer: 'unbekannt',
             webgpuApi: false,
             webgpuAdapter: 'nicht verfügbar',
-            errors: Array.isArray(window.__sparkErrorLog) ? window.__sparkErrorLog.slice(-4) : []
+            errors: Array.isArray(window.__sparkErrorLog) ? window.__sparkErrorLog.slice(-25) : []
           };
           try {
             var c = document.createElement('canvas');
