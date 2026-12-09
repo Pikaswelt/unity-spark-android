@@ -325,15 +325,6 @@ object DesktopProfile {
                     if (rafQueue.length > 0) scheduleTick();
                     return;
                   }
-                  var cap = Number(window.__sparkTargetFps || 0);
-                  if (cap > 0 && lastFgFlush > 0) {
-                    var minGap = (1000 / cap) - 2.8;
-                    if ((ts - lastFgFlush) < minGap) {
-                      if (rafQueue.length > 0) rafHandle = nativeRaf(flushFg);
-                      return;
-                    }
-                  }
-                  lastFgFlush = ts;
                   drainQueue(ts);
                   if (rafQueue.length > 0) scheduleTick();
                 };
@@ -443,6 +434,14 @@ object DesktopProfile {
                       }
                       window.__sparkEffectiveDpr = cfg.devicePixelRatio || nativeDpr;
 
+                      var origErrHandler = typeof cfg.errorHandler === 'function' ? cfg.errorHandler : null;
+                      cfg.errorHandler = function(errMsg, url, line) {
+                        if (String(errMsg || '').indexOf('ResizeObserver loop') !== -1) {
+                          return true;
+                        }
+                        return origErrHandler ? origErrHandler.call(this, errMsg, url, line) : false;
+                      };
+
                       var origPre = typeof cfg.preMainLoop === 'function' ? cfg.preMainLoop : null;
                       var lastFrameMs = 0;
                       var fpsCount = 0;
@@ -483,6 +482,7 @@ object DesktopProfile {
                   wrapped.__sparkWrapped = true;
                   window.createUnityInstance = wrapped;
                 };
+                document.addEventListener('load', wrapUnityLoader, true);
                 window.addEventListener('load', wrapUnityLoader, true);
                 document.addEventListener('DOMContentLoaded', wrapUnityLoader, { once: true });
               } catch (e) {}
@@ -553,8 +553,14 @@ object DesktopProfile {
                   pushErr('WEBGPU: ' + (d.message || ''));
                 });
                 window.addEventListener('error', function(ev) {
-                  if (ev && ev.message) pushErr('JS: ' + ev.message);
-                });
+                  var msg = ev && ev.message ? String(ev.message) : '';
+                  if (msg.indexOf('ResizeObserver loop') !== -1) {
+                    ev.stopImmediatePropagation();
+                    ev.preventDefault();
+                    return;
+                  }
+                  if (msg) pushErr('JS: ' + msg);
+                }, true);
                 window.addEventListener('unhandledrejection', function(ev) {
                   var r = ev ? ev.reason : '';
                   pushErr('PROMISE: ' + (r && r.message ? r.message : r));
