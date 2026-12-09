@@ -1,13 +1,17 @@
 package de.crazymine.unityspark
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.Dialog
 import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -16,8 +20,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Message
+import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
@@ -29,6 +36,7 @@ import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -48,6 +56,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -55,12 +64,13 @@ import androidx.webkit.ScriptHandler
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import kotlin.math.abs
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SparkKeepAliveService.Listener {
 
     private lateinit var rootContainer: FrameLayout
-    private lateinit var webView: WebView
+    private lateinit var webView: SparkWebView
     private lateinit var progressBar: ProgressBar
     private lateinit var menuPill: TextView
 
@@ -74,8 +84,19 @@ class MainActivity : AppCompatActivity() {
     private var latestDiagnosticsJson: String? = null
     private var activeDiagnosticsView: TextView? = null
     private val nativeConsoleLog = ArrayDeque<String>()
+    private var gpuLostSinceStart: Boolean = false
+    private var isRecoveringRenderer: Boolean = false
+    private var rendererCrashCount: Int = 0
+    private var isActivityInBackground: Boolean = false
 
     private val prefs by lazy { getSharedPreferences("unity_spark_prefs", Context.MODE_PRIVATE) }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted && isBgKeepAliveEnabled()) {
+                SparkKeepAliveService.startOrUpdate(this, isActivityInBackground, getBgFpsPref())
+            }
+        }
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -101,6 +122,7 @@ class MainActivity : AppCompatActivity() {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersiveFullscreen()
+        applyPreferredRefreshRate(getTargetFpsPref())
 
         chromeVersion = DesktopProfile.detectWebViewChromeVersion(this)
 
@@ -112,14 +134,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        webView = WebView(this).apply {
-            setBackgroundColor(Color.BLACK)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-        configureWebView(webView, isPopup = false)
+        webView = createMainWebView()
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -138,6 +153,13 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(progressBar)
         rootContainer.addView(menuPill)
         setContentView(rootContainer)
+        window.setBackgroundDrawable(null)
+
+        SparkKeepAliveService.listener = this
+        if (isBgKeepAliveEnabled()) {
+            maybeRequestNotificationPermission()
+            SparkKeepAliveService.startOrUpdate(this, inBackground = false, bgFps = getBgFpsPref())
+        }
 
         setupBackHandling()
 
@@ -148,11 +170,150 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun createMainWebView(): SparkWebView {
+        return SparkWebView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            keepAliveInBackground = isBgKeepAliveEnabled()
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }.also {
+            configureWebView(it, isPopup = false)
+        }
+    }
+
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted && !prefs.getBoolean(KEY_NOTIF_PROMPTED, false)) {
+            prefs.edit().putBoolean(KEY_NOTIF_PROMPTED, true).apply()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun getMemoryInfo(): ActivityManager.MemoryInfo {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        return ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+    }
+
+    private fun isLowRamDevice(): Boolean {
+        val info = getMemoryInfo()
+        val totalGb = info.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        return totalGb in 0.1..4.6
+    }
+
     private fun getViewportWidthPref(): Int =
         prefs.getInt(KEY_VIEWPORT_WIDTH, DesktopProfile.DEFAULT_VIEWPORT_WIDTH)
 
+    private fun getRenderDprCapPref(): Float {
+        if (!prefs.contains(KEY_RENDER_DPR_CAP)) {
+            return if (isLowRamDevice()) 0.75f else DesktopProfile.DEFAULT_RENDER_DPR_CAP
+        }
+        return prefs.getFloat(KEY_RENDER_DPR_CAP, DesktopProfile.DEFAULT_RENDER_DPR_CAP)
+    }
+
+    private fun getTargetFpsPref(): Int {
+        if (!prefs.contains(KEY_TARGET_FPS)) {
+            return if (isLowRamDevice()) 30 else DesktopProfile.DEFAULT_TARGET_FPS
+        }
+        return prefs.getInt(KEY_TARGET_FPS, DesktopProfile.DEFAULT_TARGET_FPS)
+    }
+
     private fun getWasmModePref(): String =
-        prefs.getString(KEY_WASM_MODE, "auto") ?: "auto"
+        prefs.getString(KEY_WASM_MODE, DesktopProfile.DEFAULT_WASM_MODE)
+            ?: DesktopProfile.DEFAULT_WASM_MODE
+
+    private fun getGraphicsTierPref(): String {
+        if (!prefs.contains(KEY_GRAPHICS_TIER)) {
+            return if (isLowRamDevice()) "low" else DesktopProfile.DEFAULT_GRAPHICS_TIER
+        }
+        return prefs.getString(KEY_GRAPHICS_TIER, DesktopProfile.DEFAULT_GRAPHICS_TIER)
+            ?: DesktopProfile.DEFAULT_GRAPHICS_TIER
+    }
+
+    private fun isReducedMotionPref(): Boolean =
+        prefs.getBoolean(KEY_REDUCED_MOTION, DesktopProfile.DEFAULT_REDUCED_MOTION)
+
+    private fun isBgKeepAliveEnabled(): Boolean =
+        prefs.getBoolean(KEY_BG_KEEP_ALIVE, DesktopProfile.DEFAULT_BG_KEEP_ALIVE)
+
+    private fun getBgFpsPref(): Int =
+        prefs.getInt(KEY_BG_FPS, DesktopProfile.DEFAULT_BG_FPS).coerceIn(1, 10)
+
+    private fun getPerformanceConfig(): DesktopProfile.PerformanceConfig =
+        DesktopProfile.PerformanceConfig(
+            viewportWidthPx = getViewportWidthPref(),
+            renderDprCap = getRenderDprCapPref(),
+            targetFps = getTargetFpsPref(),
+            wasmMode = getWasmModePref(),
+            graphicsTier = getGraphicsTierPref(),
+            reducedMotion = isReducedMotionPref(),
+            bgKeepAlive = isBgKeepAliveEnabled(),
+            bgFps = getBgFpsPref()
+        )
+
+    private fun applyPreferredRefreshRate(targetFps: Int) {
+        try {
+            val lp = window.attributes
+            val desired = if (targetFps > 0) targetFps.toFloat() else 0f
+            var changed = false
+            if (lp.preferredRefreshRate != desired) {
+                lp.preferredRefreshRate = desired
+                changed = true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val activeDisplay = display
+                val currentMode = activeDisplay?.mode
+                val desiredModeId = if (targetFps > 0 && activeDisplay != null && currentMode != null) {
+                    activeDisplay.supportedModes
+                        .filter {
+                            it.physicalWidth == currentMode.physicalWidth &&
+                                it.physicalHeight == currentMode.physicalHeight &&
+                                it.refreshRate >= targetFps - 1f
+                        }
+                        .minByOrNull { it.refreshRate }
+                        ?.modeId ?: 0
+                } else {
+                    0
+                }
+                if (lp.preferredDisplayModeId != desiredModeId) {
+                    lp.preferredDisplayModeId = desiredModeId
+                    changed = true
+                }
+            }
+            if (changed) {
+                window.attributes = lp
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun reinstallDocumentStartPatch() {
+        docStartHandler?.remove()
+        docStartHandler = DesktopProfile.installDocumentStartPatch(
+            webView,
+            chromeVersion,
+            getPerformanceConfig()
+        )
+    }
+
+    private fun appendNativeLog(entry: String) {
+        val clean = entry.trim().take(240)
+        if (clean.isEmpty()) return
+        synchronized(nativeConsoleLog) {
+            if (nativeConsoleLog.lastOrNull() != clean) {
+                nativeConsoleLog.addLast(clean)
+                if (nativeConsoleLog.size > 40) nativeConsoleLog.removeFirst()
+            }
+        }
+    }
 
     private fun buildStartUrl(): String {
         return when (getWasmModePref()) {
@@ -181,9 +342,16 @@ class MainActivity : AppCompatActivity() {
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            target.setRendererPriorityPolicy(
+                WebView.RENDERER_PRIORITY_IMPORTANT,
+                isPopup
+            )
+        }
+
         DesktopProfile.applyUserAgentAndHints(target, chromeVersion)
-        val viewportWidth = getViewportWidthPref()
-        val handler = DesktopProfile.installDocumentStartPatch(target, chromeVersion, viewportWidth)
+        val perfConfig = getPerformanceConfig()
+        val handler = DesktopProfile.installDocumentStartPatch(target, chromeVersion, perfConfig)
         if (!isPopup) {
             docStartHandler = handler
         }
@@ -223,7 +391,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (docStartHandler == null) {
                     view.evaluateJavascript(
-                        DesktopProfile.buildDocumentStartJs(chromeVersion, getViewportWidthPref()),
+                        DesktopProfile.buildDocumentStartJs(chromeVersion, getPerformanceConfig()),
                         null
                     )
                 }
@@ -246,6 +414,18 @@ class MainActivity : AppCompatActivity() {
                 if (!isPopup && request.isForMainFrame) {
                     progressBar.visibility = View.GONE
                 }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail
+            ): Boolean {
+                if (isPopup) {
+                    closePopupWindow()
+                    return true
+                }
+                handleRenderProcessGone(view, detail)
+                return true
             }
         }
 
@@ -307,19 +487,22 @@ class MainActivity : AppCompatActivity() {
 
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
                 val level = consoleMessage.messageLevel()
-                val text = consoleMessage.message().orEmpty().replace(Regex("""\s+"""), " ").trim()
-                if (text.isNotEmpty() && (level == ConsoleMessage.MessageLevel.ERROR ||
-                        (level == ConsoleMessage.MessageLevel.WARNING &&
-                            Regex("unity|wasm|webgpu|webgl|phys|shader|exception|abort|memory|context|error|fail", RegexOption.IGNORE_CASE).containsMatchIn(text)))
+                if (level != ConsoleMessage.MessageLevel.ERROR &&
+                    level != ConsoleMessage.MessageLevel.WARNING
                 ) {
+                    return super.onConsoleMessage(consoleMessage)
+                }
+                val raw = consoleMessage.message().orEmpty()
+                if (raw.isEmpty()) return super.onConsoleMessage(consoleMessage)
+                if (level == ConsoleMessage.MessageLevel.WARNING &&
+                    !WARN_FILTER_REGEX.containsMatchIn(raw)
+                ) {
+                    return super.onConsoleMessage(consoleMessage)
+                }
+                val text = WHITESPACE_REGEX.replace(raw, " ").trim()
+                if (text.isNotEmpty()) {
                     val tag = if (level == ConsoleMessage.MessageLevel.ERROR) "CON-ERR" else "CON-WARN"
-                    val entry = "$tag: ${text.take(240)}"
-                    synchronized(nativeConsoleLog) {
-                        if (nativeConsoleLog.lastOrNull() != entry) {
-                            nativeConsoleLog.addLast(entry)
-                            if (nativeConsoleLog.size > 30) nativeConsoleLog.removeFirst()
-                        }
-                    }
+                    appendNativeLog("$tag: ${text.take(240)}")
                 }
                 return super.onConsoleMessage(consoleMessage)
             }
@@ -328,6 +511,75 @@ class MainActivity : AppCompatActivity() {
         target.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             handleDownload(target, url, userAgent, contentDisposition, mimeType)
         }
+    }
+
+    private fun handleRenderProcessGone(deadView: WebView, detail: RenderProcessGoneDetail) {
+        if (isRecoveringRenderer || isFinishing || isDestroyed) return
+        isRecoveringRenderer = true
+        rendererCrashCount++
+
+        val didCrash = detail.didCrash()
+        val mem = getMemoryInfo()
+        val availMb = mem.availMem / (1024L * 1024L)
+        val kind = if (didCrash) "RENDERER-CRASH" else "RENDERER-OOM/LMK"
+        appendNativeLog("$kind (#$rendererCrashCount, prio=${detail.rendererPriorityAtExit()}, frei=${availMb}MB)")
+
+        try {
+            docStartHandler?.remove()
+            docStartHandler = null
+            rootContainer.removeView(deadView)
+            deadView.destroy()
+        } catch (_: Exception) {
+        }
+
+        val freshWebView = createMainWebView()
+        webView = freshWebView
+        rootContainer.addView(freshWebView, 0)
+        progressBar.visibility = View.GONE
+        isRecoveringRenderer = false
+
+        val reasonText = if (didCrash) {
+            "Der WebView-Grafik-/Engine-Prozess ist abgestürzt (GPU/Dawn oder WASM)."
+        } else {
+            "Android hat den WebView-Prozess wegen RAM-Mangel beendet (noch $availMb MB frei)."
+        }
+
+        val currentDpr = getRenderDprCapPref()
+        val nextSafeDpr = when {
+            currentDpr == 0f || currentDpr > 1.0f -> 1.0f
+            else -> 0.75f
+        }
+        val nextSafeFps = if (nextSafeDpr <= 0.75f) 30 else 60
+        val safeLabel = if (nextSafeDpr <= 0.75f) {
+            "Sparsam neu laden (0.75× / 30 FPS / WASM32)"
+        } else {
+            "Sicher neu laden (1.0× / 60 FPS / WASM32)"
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Engine-Prozess beendet")
+            .setMessage("$reasonText\n\nApp wurde abgefangen. Empfohlen: mit reduzierter 3D-Auflösung und WASM32 neu starten.")
+            .setCancelable(false)
+            .setPositiveButton(safeLabel) { _, _ ->
+                prefs.edit()
+                    .putFloat(KEY_RENDER_DPR_CAP, nextSafeDpr)
+                    .putInt(KEY_TARGET_FPS, nextSafeFps)
+                    .putString(KEY_WASM_MODE, "32")
+                    .putString(KEY_GRAPHICS_TIER, if (nextSafeDpr <= 0.75f) "low" else "standard")
+                    .apply()
+                applyPreferredRefreshRate(nextSafeFps)
+                reinstallDocumentStartPatch()
+                webView.loadUrl(buildStartUrl())
+            }
+            .setNeutralButton("Fehlerlog") { _, _ ->
+                webView.loadUrl(buildStartUrl())
+                showConsoleLogDialog()
+            }
+            .setNegativeButton("Normal neu laden") { _, _ ->
+                webView.loadUrl(buildStartUrl())
+            }
+            .setOnDismissListener { applyImmersiveFullscreen() }
+            .show()
     }
 
     private fun openPopupWindow(): WebView {
@@ -530,6 +782,12 @@ class MainActivity : AppCompatActivity() {
 
         val currentViewport = getViewportWidthPref()
         val currentWasm = getWasmModePref()
+        val currentDprCap = getRenderDprCapPref()
+        val currentFps = getTargetFpsPref()
+        val currentTier = getGraphicsTierPref()
+        val currentReducedMotion = isReducedMotionPref()
+        val currentBgEnabled = isBgKeepAliveEnabled()
+        val currentBgFps = getBgFpsPref()
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -551,6 +809,11 @@ class MainActivity : AppCompatActivity() {
 
         val scroll = ScrollView(this).apply { addView(layout) }
 
+        val dprLabel = formatDprCapLabel(currentDprCap)
+        val fpsLabel = if (currentFps > 0) "$currentFps FPS" else "Nativ (120/144 Hz)"
+        val tierLabel = formatGraphicsTierLabel(currentTier)
+        val bgLabel = if (currentBgEnabled) "Aktiv ($currentBgFps FPS · Online)" else "Aus"
+        val motionLabel = if (currentReducedMotion) "Reduziert (schneller)" else "Normal"
         val vpLabel = when (currentViewport) {
             1280 -> "1280px (Groß)"
             1440 -> "1440px (Pad 7 Kompakt)"
@@ -558,17 +821,24 @@ class MainActivity : AppCompatActivity() {
             else -> "Nativ (Standard)"
         }
         val wasmLabel = when (currentWasm) {
-            "32" -> "WASM32 (RAM-sparend)"
-            "64" -> "WASM64"
+            "32" -> "WASM32 (Empfohlen)"
+            "64" -> "WASM64 (viel RAM)"
             else -> "Auto"
         }
         val logCount = collectCombinedLogs(latestDiagnosticsJson).size
 
         val actions = arrayOf(
-            "Unity-Fehlerlog anzeigen & kopieren ($logCount)",
+            "Hintergrund-Modus (Online): $bgLabel",
+            "3D-Auflösung / Grafik: $dprLabel",
+            "Grafik-Stufe / VRAM: $tierLabel",
+            "FPS-Limit (sofort): $fpsLabel",
+            "UI-Animationen: $motionLabel",
             "Engine-Modus: $wasmLabel",
             "Desktop-Skalierung: $vpLabel",
+            "Akku-Optimierung (für stabilen Hintergrund)",
+            "Unity-Fehlerlog anzeigen & kopieren ($logCount)",
             "Neu laden",
+            "App neu starten (GPU & RAM zurücksetzen)",
             "Editor-Startseite (spark.unity.com/editor/)",
             "HTTP-Cache leeren (Login bleibt)",
             "Alle App-Daten & Login zurücksetzen"
@@ -579,17 +849,24 @@ class MainActivity : AppCompatActivity() {
             .setView(scroll)
             .setItems(actions) { _, which ->
                 when (which) {
-                    0 -> showConsoleLogDialog()
-                    1 -> showWasmPicker()
-                    2 -> showViewportPicker()
-                    3 -> webView.reload()
-                    4 -> webView.loadUrl(buildStartUrl())
-                    5 -> {
+                    0 -> showBackgroundModePicker()
+                    1 -> showRenderScalePicker()
+                    2 -> showGraphicsTierPicker()
+                    3 -> showFpsPicker()
+                    4 -> toggleReducedMotion()
+                    5 -> showWasmPicker()
+                    6 -> showViewportPicker()
+                    7 -> openBatteryOptimizationSettings()
+                    8 -> showConsoleLogDialog()
+                    9 -> webView.reload()
+                    10 -> restartAppProcess()
+                    11 -> webView.loadUrl(buildStartUrl())
+                    12 -> {
                         webView.clearCache(true)
                         Toast.makeText(this, "Cache geleert, lade neu…", Toast.LENGTH_SHORT).show()
                         webView.reload()
                     }
-                    6 -> confirmFullReset()
+                    13 -> confirmFullReset()
                 }
             }
             .setNegativeButton("Schließen", null)
@@ -600,6 +877,208 @@ class MainActivity : AppCompatActivity() {
             applyImmersiveFullscreen()
         }
         dialog.show()
+    }
+
+    private fun formatGraphicsTierLabel(tier: String): String = when (tier) {
+        "low" -> "Ultra-Sparsam (512px + RAM-Schutz)"
+        "high" -> "Hoch (Desktop-Maximum)"
+        else -> "Standard (Empfohlen)"
+    }
+
+    private fun showBackgroundModePicker() {
+        val labels = arrayOf(
+            "Aus (pausiert im Hintergrund)",
+            "1 FPS – Ultra-Sparmodus (Online-Keepalive)",
+            "2 FPS – Empfohlen (Online & geringer Verbrauch)",
+            "5 FPS – Schneller Hintergrund-Sync"
+        )
+        val enabledValues = booleanArrayOf(false, true, true, true)
+        val fpsValues = intArrayOf(2, 1, 2, 5)
+        val selected = if (!isBgKeepAliveEnabled()) {
+            0
+        } else {
+            when (getBgFpsPref()) {
+                1 -> 1
+                5 -> 3
+                else -> 2
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Hintergrund-Modus (per Benachrichtigung)")
+            .setSingleChoiceItems(labels, selected) { dlg, idx ->
+                val enabled = enabledValues[idx]
+                val fps = fpsValues[idx]
+                prefs.edit()
+                    .putBoolean(KEY_BG_KEEP_ALIVE, enabled)
+                    .putInt(KEY_BG_FPS, fps)
+                    .apply()
+                webView.keepAliveInBackground = enabled
+                reinstallDocumentStartPatch()
+                webView.evaluateJavascript(
+                    "window.__sparkBgKeepAlive = $enabled; window.__sparkBgFps = $fps;",
+                    null
+                )
+                if (enabled) {
+                    maybeRequestNotificationPermission()
+                    SparkKeepAliveService.startOrUpdate(this, inBackground = false, bgFps = fps)
+                    Toast.makeText(
+                        this,
+                        "Hintergrund aktiv ($fps FPS Sparmodus · bleibt online)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    SparkKeepAliveService.stop(this)
+                    Toast.makeText(this, "Hintergrund-Modus deaktiviert", Toast.LENGTH_SHORT).show()
+                }
+                dlg.dismiss()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .setOnDismissListener { applyImmersiveFullscreen() }
+            .show()
+    }
+
+    private fun showGraphicsTierPicker() {
+        val labels = arrayOf(
+            "Standard (Empfohlen – leichtere Shader/Schatten, scharfe Texturen)",
+            "Ultra-Sparsam (Standard + 512px Texturlimit & 2 GB RAM-Schutz)",
+            "Hoch (Desktop-Maximum – höchste GPU-/VRAM-Last)"
+        )
+        val values = arrayOf("standard", "low", "high")
+        val selected = values.indexOf(getGraphicsTierPref()).coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle("Unity Grafik-Stufe wählen")
+            .setSingleChoiceItems(labels, selected) { dlg, idx ->
+                val tier = values[idx]
+                prefs.edit().putString(KEY_GRAPHICS_TIER, tier).apply()
+                reinstallDocumentStartPatch()
+                dlg.dismiss()
+                Toast.makeText(this, "Grafik-Stufe geändert, lade neu…", Toast.LENGTH_SHORT).show()
+                webView.reload()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .setOnDismissListener { applyImmersiveFullscreen() }
+            .show()
+    }
+
+    private fun toggleReducedMotion() {
+        val next = !isReducedMotionPref()
+        prefs.edit().putBoolean(KEY_REDUCED_MOTION, next).apply()
+        reinstallDocumentStartPatch()
+        webView.evaluateJavascript("window.__sparkReducedMotion = $next;", null)
+        val msg = if (next) {
+            "UI-Animationen reduziert (schnellere Menüs, wirkt vollständig nach Reload)"
+        } else {
+            "UI-Animationen normal (wirkt vollständig nach Reload)"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val alreadyIgnoring = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        if (alreadyIgnoring) {
+            Toast.makeText(
+                this,
+                "Unity Spark ist bereits von der Akku-Optimierung ausgenommen.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            Toast.makeText(
+                this,
+                "Unity Spark auf 'Keine Einschränkungen' stellen, damit Android es nicht beendet.",
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun formatDprCapLabel(cap: Float): String = when {
+        cap <= 0f -> "Nativ (volle Auflösung)"
+        cap <= 0.8f -> "Ultra-Sparsam (0.75×)"
+        cap <= 1.05f -> "Leistung (1.0× – Empfohlen)"
+        cap <= 1.3f -> "Ausgewogen (1.25×)"
+        else -> "Hoch (1.5×)"
+    }
+
+    private fun showRenderScalePicker() {
+        val labels = arrayOf(
+            "Ultra-Sparsam (0.75× – max. FPS & RAM-Schutz)",
+            "Leistung (1.0× – Empfohlen, ~7× weniger GPU-Last)",
+            "Ausgewogen (1.25× – schärfere 3D-Szene)",
+            "Hoch (1.5× – hohe GPU-Last)",
+            "Nativ (volle Display-Auflösung – langsam)"
+        )
+        val values = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 0f)
+        val current = getRenderDprCapPref()
+        val selected = values.indices.minByOrNull { abs(values[it] - current) } ?: 1
+
+        AlertDialog.Builder(this)
+            .setTitle("3D-Auflösung wählen (UI bleibt scharf)")
+            .setSingleChoiceItems(labels, selected) { dlg, idx ->
+                val newCap = values[idx]
+                prefs.edit().putFloat(KEY_RENDER_DPR_CAP, newCap).apply()
+                reinstallDocumentStartPatch()
+                dlg.dismiss()
+                Toast.makeText(this, "3D-Auflösung geändert, lade neu…", Toast.LENGTH_SHORT).show()
+                webView.reload()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .setOnDismissListener { applyImmersiveFullscreen() }
+            .show()
+    }
+
+    private fun showFpsPicker() {
+        val labels = arrayOf(
+            "30 FPS (sehr stabil & kühl)",
+            "45 FPS (guter Kompromiss)",
+            "60 FPS (Empfohlen – verhindert Überhitzung)",
+            "Nativ (120 / 144 Hz – hoher Akku-/GPU-Verbrauch)"
+        )
+        val values = intArrayOf(30, 45, 60, 0)
+        val selected = values.indexOf(getTargetFpsPref()).coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle("FPS-Limit wählen (wirkt sofort)")
+            .setSingleChoiceItems(labels, selected) { dlg, idx ->
+                val newFps = values[idx]
+                prefs.edit().putInt(KEY_TARGET_FPS, newFps).apply()
+                applyPreferredRefreshRate(newFps)
+                reinstallDocumentStartPatch()
+                webView.evaluateJavascript("window.__sparkTargetFps = $newFps;", null)
+                dlg.dismiss()
+                val label = if (newFps > 0) "$newFps FPS" else "Nativ"
+                Toast.makeText(this, "FPS-Limit aktiv: $label", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .setOnDismissListener { applyImmersiveFullscreen() }
+            .show()
+    }
+
+    private fun restartAppProcess() {
+        CookieManager.getInstance().flush()
+        SparkKeepAliveService.stop(this)
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        if (launchIntent != null && launchIntent.component != null) {
+            val restartIntent = Intent.makeRestartActivityTask(launchIntent.component)
+            startActivity(restartIntent)
+            Process.killProcess(Process.myPid())
+        } else {
+            recreate()
+        }
     }
 
     private fun showViewportPicker() {
@@ -617,8 +1096,7 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels, selected) { dlg, idx ->
                 val newWidth = values[idx]
                 prefs.edit().putInt(KEY_VIEWPORT_WIDTH, newWidth).apply()
-                docStartHandler?.remove()
-                docStartHandler = DesktopProfile.installDocumentStartPatch(webView, chromeVersion, newWidth)
+                reinstallDocumentStartPatch()
                 dlg.dismiss()
                 webView.reload()
             }
@@ -692,11 +1170,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun showWasmPicker() {
         val labels = arrayOf(
-            "Auto (Standard)",
-            "WASM32 (RAM-sparend, stabiler auf Tablet)",
-            "WASM64 (64-Bit)"
+            "WASM32 (Empfohlen – 20–50% schneller & weniger RAM)",
+            "WASM64 (64-Bit – mehr RAM-Verbrauch)",
+            "Auto (Browser entscheidet)"
         )
-        val values = arrayOf("auto", "32", "64")
+        val values = arrayOf("32", "64", "auto")
         val selected = values.indexOf(getWasmModePref()).coerceAtLeast(0)
 
         AlertDialog.Builder(this)
@@ -704,6 +1182,7 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels, selected) { dlg, idx ->
                 val mode = values[idx]
                 prefs.edit().putString(KEY_WASM_MODE, mode).apply()
+                reinstallDocumentStartPatch()
                 dlg.dismiss()
                 val url = when (mode) {
                     "32" -> "${DesktopProfile.SPARK_EDITOR_URL}?wasm=32"
@@ -735,9 +1214,17 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun formatRamSummary(): String {
+        val info = getMemoryInfo()
+        val availGb = info.availMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        val totalGb = info.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        return String.format(Locale.US, "%.1f / %.1f GB frei", availGb, totalGb)
+    }
+
     private fun formatDiagnosticsText(rawJson: String?, includeErrors: Boolean = true): String {
+        val ramLine = "RAM: ${formatRamSummary()}"
         if (rawJson.isNullOrBlank()) {
-            return "WebView Chrome: ${chromeVersion.full}\nPrüfe Desktop-/GPU-Status…"
+            return "WebView Chrome: ${chromeVersion.full} | $ramLine\nPrüfe Desktop-/GPU-Status…"
         }
         return try {
             val j = JSONObject(rawJson)
@@ -746,17 +1233,46 @@ class MainActivity : AppCompatActivity() {
             val webgl2 = j.optBoolean("webgl2", false)
             val renderer = j.optString("renderer", "unbekannt")
             val viewport = j.optString("viewport", "-")
+            val canvasSize = j.optString("canvasSize", "-")
+            val effectiveDpr = j.optString("effectiveDpr", "-")
+            val liveFps = j.optInt("liveFps", -1)
+            val wasmHeapMb = j.optInt("wasmHeapMb", -1)
             val engine = j.optString("engineArch", "-")
+            val graphicsTier = j.optString("graphicsTier", getGraphicsTierPref())
+            val online = j.optBoolean("online", true)
+            val surfaceVisible = j.optBoolean("surfaceVisible", true)
             val uaPlatform = j.optString("uaPlatform", "-")
             val uaMobile = j.opt("uaMobile")
+            val fpsCap = getTargetFpsPref()
+            val fpsCapText = if (fpsCap > 0) "$fpsCap" else "Nativ"
+            val fpsText = if (liveFps >= 0) "$liveFps (Limit $fpsCapText)" else "Limit $fpsCapText"
+            val bgStatus = if (isBgKeepAliveEnabled()) {
+                "Aktiv (${getBgFpsPref()} FPS Sparmodus)"
+            } else {
+                "Aus"
+            }
+            val onlineStatus = if (online && surfaceVisible) {
+                "Online & Aktiv"
+            } else if (online) {
+                "Online (verdeckt)"
+            } else {
+                "Offline"
+            }
 
             buildString {
-                appendLine("WebView-Engine: Chromium ${chromeVersion.full}")
-                appendLine("Desktop-Profil: $uaPlatform (mobile=$uaMobile)")
-                appendLine("Viewport: $viewport | Engine: $engine")
+                appendLine("WebView: Chromium ${chromeVersion.full} | $ramLine")
+                appendLine("Profil: $uaPlatform (mobile=$uaMobile) | Engine: $engine" +
+                    if (wasmHeapMb > 0) " (${wasmHeapMb} MB)" else "")
+                appendLine("3D-Canvas: $canvasSize (DPR $effectiveDpr) | FPS: $fpsText")
+                appendLine("Grafik-Stufe: $graphicsTier | Status: $onlineStatus")
+                appendLine("Hintergrund: $bgStatus")
+                appendLine("Viewport: $viewport")
                 appendLine("WebGL2: ${if (webgl2) "OK" else "FEHLT"} ($renderer)")
                 appendLine("WebGPU: ${if (webgpuApi) webgpuAdapter else "nicht aktiv"}")
-                if (!webgpuApi || !webgpuAdapter.startsWith("OK")) {
+                if (gpuLostSinceStart) {
+                    appendLine()
+                    appendLine("⚠ GPU-Gerät wurde verloren. Bitte 'App neu starten' wählen, um den GPU-Adapter sauber zurückzusetzen.")
+                } else if (!webgpuApi || !webgpuAdapter.startsWith("OK")) {
                     appendLine()
                     appendLine("⚠ Unity Spark braucht WebGPU. Falls der Editor blockiert: 'Android System WebView' im Play Store aktualisieren.")
                 }
@@ -772,7 +1288,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }.trim()
         } catch (_: Exception) {
-            "WebView Chrome: ${chromeVersion.full}"
+            "WebView Chrome: ${chromeVersion.full} | $ramLine"
         }
     }
 
@@ -830,14 +1346,72 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityInBackground = false
+        val bgEnabled = isBgKeepAliveEnabled()
+        webView.keepAliveInBackground = bgEnabled
         webView.onResume()
+        webView.evaluateJavascript(
+            "window.__sparkBgKeepAlive = $bgEnabled; if (window.__sparkSetBgLowPower) window.__sparkSetBgLowPower(false);",
+            null
+        )
+        if (bgEnabled) {
+            SparkKeepAliveService.startOrUpdate(this, inBackground = false, bgFps = getBgFpsPref())
+        } else {
+            SparkKeepAliveService.stop(this)
+        }
+        applyPreferredRefreshRate(getTargetFpsPref())
         applyImmersiveFullscreen()
     }
 
     override fun onPause() {
         CookieManager.getInstance().flush()
-        webView.onPause()
+        isActivityInBackground = true
+        if (isBgKeepAliveEnabled() && !isFinishing) {
+            val bgFps = getBgFpsPref()
+            webView.keepAliveInBackground = true
+            webView.evaluateJavascript(
+                "window.__sparkBgKeepAlive = true; if (window.__sparkSetBgLowPower) window.__sparkSetBgLowPower(true, $bgFps);",
+                null
+            )
+            SparkKeepAliveService.startOrUpdate(this, inBackground = true, bgFps = bgFps)
+            val availMb = getMemoryInfo().availMem / (1024L * 1024L)
+            if (availMb in 1..1536) {
+                webView.clearCache(false)
+            }
+        } else {
+            webView.keepAliveInBackground = false
+            webView.onPause()
+        }
         super.onPause()
+    }
+
+    override fun onDisableBackgroundFromNotification() {
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            prefs.edit().putBoolean(KEY_BG_KEEP_ALIVE, false).apply()
+            if (::webView.isInitialized) {
+                webView.keepAliveInBackground = false
+                reinstallDocumentStartPatch()
+                webView.evaluateJavascript(
+                    "window.__sparkBgKeepAlive = false; if (window.__sparkSetBgLowPower) window.__sparkSetBgLowPower(false);",
+                    null
+                )
+                if (isActivityInBackground) {
+                    webView.onPause()
+                }
+            }
+            Toast.makeText(this, "Hintergrund-Sparmodus beendet", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onQuitAppFromNotification() {
+        runOnUiThread {
+            if (::webView.isInitialized) {
+                webView.keepAliveInBackground = false
+            }
+            SparkKeepAliveService.stop(this)
+            finishAndRemoveTask()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -845,7 +1419,37 @@ class MainActivity : AppCompatActivity() {
         webView.saveState(outState)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                val availMb = getMemoryInfo().availMem / (1024L * 1024L)
+                appendNativeLog("MEM-TRIM: level=$level, frei=${availMb}MB")
+                if (level != ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && ::webView.isInitialized) {
+                    // Frees only Blink's in-RAM cache; preserves the ~335 MB disk cache.
+                    webView.clearCache(false)
+                }
+            }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        val availMb = getMemoryInfo().availMem / (1024L * 1024L)
+        appendNativeLog("MEM-LOW: frei=${availMb}MB")
+        if (::webView.isInitialized) {
+            webView.clearCache(false)
+        }
+    }
+
     override fun onDestroy() {
+        if (SparkKeepAliveService.listener === this) {
+            SparkKeepAliveService.listener = null
+        }
+        SparkKeepAliveService.stop(this)
         closePopupWindow()
         docStartHandler?.remove()
         webView.destroy()
@@ -865,6 +1469,19 @@ class MainActivity : AppCompatActivity() {
             latestDiagnosticsJson = json
             runOnUiThread {
                 activeDiagnosticsView?.text = formatDiagnosticsText(json)
+            }
+        }
+
+        @JavascriptInterface
+        fun onGpuDeviceLost(reason: String) {
+            gpuLostSinceStart = true
+            appendNativeLog("GPU-LOST: ${reason.take(200)}")
+            runOnUiThread {
+                Toast.makeText(
+                    this@MainActivity,
+                    "GPU verloren – nach dem Speichern über ⚙ 'App neu starten' wählen",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
 
@@ -922,6 +1539,19 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_VIEWPORT_WIDTH = "viewport_width"
+        private const val KEY_RENDER_DPR_CAP = "render_dpr_cap"
+        private const val KEY_TARGET_FPS = "target_fps"
         private const val KEY_WASM_MODE = "wasm_mode"
+        private const val KEY_GRAPHICS_TIER = "graphics_tier"
+        private const val KEY_REDUCED_MOTION = "reduced_motion"
+        private const val KEY_BG_KEEP_ALIVE = "bg_keep_alive"
+        private const val KEY_BG_FPS = "bg_fps"
+        private const val KEY_NOTIF_PROMPTED = "notif_prompted"
+
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+        private val WARN_FILTER_REGEX = Regex(
+            "unity|wasm|webgpu|webgl|phys|shader|exception|abort|memory|context|error|fail",
+            RegexOption.IGNORE_CASE
+        )
     }
 }
